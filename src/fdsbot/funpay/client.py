@@ -272,98 +272,70 @@ class FunPayClient:
         )
 
     async def _find_my_offer_id_by_title(self, title: str) -> int | None:
-        """Find the freshly-created offer id on FunPay.
+        """Find the freshly-created offer id by parsing our own profile.
 
-        offerSave only returns the subcategory redirect URL, so we have to
-        scrape. Try in order:
-        1. ``lots/<subcategory>/trade`` — the subcategory listing FunPay
-           redirects to after save. Contains every offer (active + ours)
-           with both ``data-user`` and ``data-offer`` / href=``?id=N``.
-        2. ``users/<id>/`` — seller's public page; shows only offers that
-           are currently visible (may miss freshly-created ones still being
-           moderated).
+        Uses ``FunPayAPI.Account.get_user`` which already walks the
+        ``/users/<id>/`` page and builds a ``UserProfile`` with every
+        ``LotShortcut`` grouped by subcategory. We filter to the
+        configured Fortnite subcategory and match by description.
         """
-        from bs4 import BeautifulSoup
-
         user_id = getattr(self._account, "id", None)
         if not user_id:
             logger.warning(
-                "Cannot scrape for offer id: FunPay account has no id attribute."
+                "Cannot locate offer id: FunPay account has no id attribute."
             )
             return None
 
-        candidate_urls = [
-            f"lots/{self.fortnite_subcategory_id}/trade",
-            f"users/{user_id}/",
-        ]
+        try:
+            profile = await asyncio.to_thread(self._account.get_user, user_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("FunPay get_user(%s) failed: %s", user_id, exc)
+            return None
+
+        try:
+            all_lots = profile.get_lots()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Could not enumerate lots for user %s: %s", user_id, exc)
+            return None
+
+        own_subcategory_lots: list[Any] = []
+        for lot in all_lots:
+            subcat = getattr(lot, "subcategory", None)
+            subcat_id = getattr(subcat, "id", None) if subcat else None
+            if subcat_id == self.fortnite_subcategory_id:
+                own_subcategory_lots.append(lot)
+
+        logger.info(
+            "FunPay profile %s has %d lots total, %d in subcategory %s.",
+            user_id, len(all_lots), len(own_subcategory_lots),
+            self.fortnite_subcategory_id,
+        )
+
+        if not own_subcategory_lots:
+            return None
+
         title_norm = title.strip().lower()
+        title_tokens = set(title_norm.split())
 
-        for url in candidate_urls:
-            try:
-                resp = await asyncio.to_thread(
-                    self._account.method, "get", url, {"accept": "*/*"}, {}, False, False
-                )
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("FunPay scrape GET %s failed: %s", url, exc)
-                continue
-            status = getattr(resp, "status_code", 0)
-            if status != 200:
-                logger.warning("FunPay scrape GET %s returned %s", url, status)
-                continue
+        # 1) Exact / prefix description match.
+        for lot in own_subcategory_lots:
+            desc = (getattr(lot, "description", "") or "").strip().lower()
+            if desc and (desc.startswith(title_norm) or title_norm.startswith(desc)):
+                return _coerce_offer_id(lot.id)
 
-            bs = BeautifulSoup(resp.text, "html.parser")
-            own_offers: list[tuple[int, str]] = []
-            for anchor in bs.find_all("a"):
-                offer_id = _offer_id_from_anchor(anchor)
-                if not offer_id:
-                    continue
-                # Filter to the seller's own offers when the listing exposes
-                # data-user; on /users/<id>/ every row is ours so accept all.
-                data_user = anchor.get("data-user")
-                if data_user and str(data_user) != str(user_id):
-                    continue
-                desc_node = (
-                    anchor.find(class_="tc-desc-text")
-                    or anchor.find(class_="tc-desc")
-                    or anchor.find(class_="tc-title")
-                )
-                desc_text = (
-                    desc_node.get_text(" ", strip=True).lower()
-                    if desc_node
-                    else anchor.get_text(" ", strip=True).lower()
-                )
-                own_offers.append((offer_id, desc_text))
+        # 2) Best token-overlap match.
+        best: tuple[int, Any] | None = None
+        for lot in own_subcategory_lots:
+            desc = (getattr(lot, "description", "") or "").strip().lower()
+            shared = len(set(desc.split()) & title_tokens)
+            if shared and (best is None or shared > best[0]):
+                best = (shared, lot)
+        if best:
+            return _coerce_offer_id(best[1].id)
 
-            logger.info(
-                "FunPay scrape of %s found %d own offers (title=%r).",
-                url, len(own_offers), title,
-            )
-            if not own_offers:
-                continue
-
-            # Best exact prefix match wins.
-            for offer_id, desc_text in own_offers:
-                if desc_text and (
-                    desc_text.startswith(title_norm) or title_norm.startswith(desc_text)
-                ):
-                    return offer_id
-
-            # Token-overlap fallback.
-            title_tokens = set(title_norm.split())
-            best: tuple[int, int] | None = None
-            for offer_id, desc_text in own_offers:
-                shared = len(set(desc_text.split()) & title_tokens)
-                if shared and (best is None or shared > best[0]):
-                    best = (shared, offer_id)
-            if best:
-                return best[1]
-
-            # Subcategory listing: pick the first own offer (most recent is
-            # typically at the top of the table when sorting is by date).
-            if url.endswith("/trade") and own_offers:
-                return own_offers[0][0]
-
-        return None
+        # 3) Last resort — take the newest lot in the subcategory (FunPay
+        # renders them in reverse-chronological order, most recent first).
+        return _coerce_offer_id(own_subcategory_lots[0].id)
 
     async def update_lot_fields(self, lot_id: int, edits: dict[str, str]) -> None:
         await self.init()
@@ -454,23 +426,12 @@ class FunPayLotError(RuntimeError):
 _OFFER_ID_RE = re.compile(r"(?:offer(?:[_-]?id)?|id)=(\d+)|/offer/(\d+)")
 
 
-def _offer_id_from_anchor(anchor: Any) -> int | None:
-    """Extract the numeric offer id from a FunPay listing anchor.
-
-    Tries ``data-offer`` / ``data-id`` first, then falls back to the
-    ``href`` query string (``?id=N`` / ``?offer=N``).
-    """
-    for attr in ("data-offer", "data-id", "data-offer-id"):
-        raw = anchor.get(attr) if hasattr(anchor, "get") else None
-        if raw and str(raw).isdigit():
-            return int(raw)
-    href = anchor.get("href") if hasattr(anchor, "get") else None
-    if href:
-        match = _OFFER_ID_RE.search(href)
-        if match:
-            for group in match.groups():
-                if group and group.isdigit():
-                    return int(group)
+def _coerce_offer_id(raw: Any) -> int | None:
+    """Normalize a ``LotShortcut.id`` (int or numeric str) to an int."""
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str) and raw.isdigit():
+        return int(raw)
     return None
 
 
