@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -249,18 +250,69 @@ class FunPayClient:
                 detail = f"{detail} ({pairs})"
             raise FunPayLotError(f"FunPay rejected new lot: {detail}")
 
-        new_id = (
-            data.get("offer")
-            or data.get("offer_id")
-            or data.get("id")
-            or (data.get("url") or "").rsplit("=", 1)[-1]
+        new_id = _extract_offer_id(data)
+        if new_id:
+            return new_id
+
+        # FunPay's offerSave succeeded but the response body contains only
+        # a redirect URL to the subcategory listing (no offer id). Find the
+        # freshly-created lot by fetching our own lots in that subcategory
+        # and picking the top row whose title matches the one we submitted.
+        logger.info(
+            "FunPay offerSave returned no explicit offer id (data=%r); "
+            "falling back to subcategory scrape.",
+            data,
         )
-        if not new_id:
-            raise FunPayLotError(f"No offer id in response: {data!r}")
+        found = await self._find_my_offer_id_by_title(title)
+        if found:
+            return found
+        raise FunPayLotError(
+            f"FunPay accepted the lot but its id couldn't be determined "
+            f"(response={data!r}). Check FunPay manually."
+        )
+
+    async def _find_my_offer_id_by_title(self, title: str) -> int | None:
+        """Fetch the seller's lots page and find the newest offer whose
+        summary matches ``title``. Returns the offer id or ``None``.
+        """
+        from bs4 import BeautifulSoup
+
+        user_id = getattr(self._account, "id", None)
+        if not user_id:
+            return None
+        url = f"users/{user_id}/"
         try:
-            return int(new_id)
-        except (TypeError, ValueError) as exc:
-            raise FunPayLotError(f"Unexpected offer id {new_id!r}: {exc}") from exc
+            resp = await asyncio.to_thread(
+                self._account.method, "get", url, {"accept": "*/*"}, {}, False, False
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("FunPay seller-page scrape failed: %s", exc)
+            return None
+        if getattr(resp, "status_code", 0) != 200:
+            return None
+
+        bs = BeautifulSoup(resp.text, "html.parser")
+        # Each offer row carries data-offer=<id> on an anchor like
+        # <a class="tc-item" href="https://funpay.com/lots/offer?id=XXXX" data-offer="XXXX">
+        best: tuple[int, int] | None = None  # (similarity, offer_id)
+        title_norm = title.strip().lower()
+        for anchor in bs.find_all("a", attrs={"data-offer": True}):
+            try:
+                offer_id = int(anchor["data-offer"])
+            except (ValueError, KeyError):
+                continue
+            # Offer description is usually in .tc-desc-text or .tc-desc.
+            desc_node = anchor.find(class_="tc-desc-text") or anchor.find(class_="tc-desc")
+            desc_text = (desc_node.get_text(" ", strip=True) if desc_node else "").lower()
+            if not desc_text:
+                continue
+            if desc_text.startswith(title_norm) or title_norm.startswith(desc_text):
+                return offer_id
+            # Fall back to token overlap — pick the row with the most shared words.
+            shared = len(set(desc_text.split()) & set(title_norm.split()))
+            if shared and (best is None or shared > best[0]):
+                best = (shared, offer_id)
+        return best[1] if best else None
 
     async def update_lot_fields(self, lot_id: int, edits: dict[str, str]) -> None:
         await self.init()
@@ -346,6 +398,33 @@ class FunPayClient:
 
 class FunPayLotError(RuntimeError):
     pass
+
+
+_OFFER_ID_RE = re.compile(r"(?:offer(?:[_-]?id)?|id)=(\d+)|/offer/(\d+)")
+
+
+def _extract_offer_id(data: Any) -> int | None:
+    """Pull the numeric offer id out of FunPay's offerSave response."""
+    if not isinstance(data, dict):
+        return None
+    # Common explicit fields.
+    for key in ("offer", "offer_id", "id", "lot_id"):
+        value = data.get(key)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, str) and value.isdigit():
+            return int(value)
+    # Some responses embed the id inside a URL (?offer=N, ?id=N, /offer/N).
+    for key in ("url", "location", "redirect"):
+        url = data.get(key)
+        if not isinstance(url, str) or not url:
+            continue
+        match = _OFFER_ID_RE.search(url)
+        if match:
+            for group in match.groups():
+                if group and group.isdigit():
+                    return int(group)
+    return None
 
 
 _PLATFORM_MARKERS: dict[str, tuple[str, ...]] = {
