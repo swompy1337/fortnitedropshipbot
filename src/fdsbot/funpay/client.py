@@ -272,47 +272,98 @@ class FunPayClient:
         )
 
     async def _find_my_offer_id_by_title(self, title: str) -> int | None:
-        """Fetch the seller's lots page and find the newest offer whose
-        summary matches ``title``. Returns the offer id or ``None``.
+        """Find the freshly-created offer id on FunPay.
+
+        offerSave only returns the subcategory redirect URL, so we have to
+        scrape. Try in order:
+        1. ``lots/<subcategory>/trade`` — the subcategory listing FunPay
+           redirects to after save. Contains every offer (active + ours)
+           with both ``data-user`` and ``data-offer`` / href=``?id=N``.
+        2. ``users/<id>/`` — seller's public page; shows only offers that
+           are currently visible (may miss freshly-created ones still being
+           moderated).
         """
         from bs4 import BeautifulSoup
 
         user_id = getattr(self._account, "id", None)
         if not user_id:
-            return None
-        url = f"users/{user_id}/"
-        try:
-            resp = await asyncio.to_thread(
-                self._account.method, "get", url, {"accept": "*/*"}, {}, False, False
+            logger.warning(
+                "Cannot scrape for offer id: FunPay account has no id attribute."
             )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("FunPay seller-page scrape failed: %s", exc)
-            return None
-        if getattr(resp, "status_code", 0) != 200:
             return None
 
-        bs = BeautifulSoup(resp.text, "html.parser")
-        # Each offer row carries data-offer=<id> on an anchor like
-        # <a class="tc-item" href="https://funpay.com/lots/offer?id=XXXX" data-offer="XXXX">
-        best: tuple[int, int] | None = None  # (similarity, offer_id)
+        candidate_urls = [
+            f"lots/{self.fortnite_subcategory_id}/trade",
+            f"users/{user_id}/",
+        ]
         title_norm = title.strip().lower()
-        for anchor in bs.find_all("a", attrs={"data-offer": True}):
+
+        for url in candidate_urls:
             try:
-                offer_id = int(anchor["data-offer"])
-            except (ValueError, KeyError):
+                resp = await asyncio.to_thread(
+                    self._account.method, "get", url, {"accept": "*/*"}, {}, False, False
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("FunPay scrape GET %s failed: %s", url, exc)
                 continue
-            # Offer description is usually in .tc-desc-text or .tc-desc.
-            desc_node = anchor.find(class_="tc-desc-text") or anchor.find(class_="tc-desc")
-            desc_text = (desc_node.get_text(" ", strip=True) if desc_node else "").lower()
-            if not desc_text:
+            status = getattr(resp, "status_code", 0)
+            if status != 200:
+                logger.warning("FunPay scrape GET %s returned %s", url, status)
                 continue
-            if desc_text.startswith(title_norm) or title_norm.startswith(desc_text):
-                return offer_id
-            # Fall back to token overlap — pick the row with the most shared words.
-            shared = len(set(desc_text.split()) & set(title_norm.split()))
-            if shared and (best is None or shared > best[0]):
-                best = (shared, offer_id)
-        return best[1] if best else None
+
+            bs = BeautifulSoup(resp.text, "html.parser")
+            own_offers: list[tuple[int, str]] = []
+            for anchor in bs.find_all("a"):
+                offer_id = _offer_id_from_anchor(anchor)
+                if not offer_id:
+                    continue
+                # Filter to the seller's own offers when the listing exposes
+                # data-user; on /users/<id>/ every row is ours so accept all.
+                data_user = anchor.get("data-user")
+                if data_user and str(data_user) != str(user_id):
+                    continue
+                desc_node = (
+                    anchor.find(class_="tc-desc-text")
+                    or anchor.find(class_="tc-desc")
+                    or anchor.find(class_="tc-title")
+                )
+                desc_text = (
+                    desc_node.get_text(" ", strip=True).lower()
+                    if desc_node
+                    else anchor.get_text(" ", strip=True).lower()
+                )
+                own_offers.append((offer_id, desc_text))
+
+            logger.info(
+                "FunPay scrape of %s found %d own offers (title=%r).",
+                url, len(own_offers), title,
+            )
+            if not own_offers:
+                continue
+
+            # Best exact prefix match wins.
+            for offer_id, desc_text in own_offers:
+                if desc_text and (
+                    desc_text.startswith(title_norm) or title_norm.startswith(desc_text)
+                ):
+                    return offer_id
+
+            # Token-overlap fallback.
+            title_tokens = set(title_norm.split())
+            best: tuple[int, int] | None = None
+            for offer_id, desc_text in own_offers:
+                shared = len(set(desc_text.split()) & title_tokens)
+                if shared and (best is None or shared > best[0]):
+                    best = (shared, offer_id)
+            if best:
+                return best[1]
+
+            # Subcategory listing: pick the first own offer (most recent is
+            # typically at the top of the table when sorting is by date).
+            if url.endswith("/trade") and own_offers:
+                return own_offers[0][0]
+
+        return None
 
     async def update_lot_fields(self, lot_id: int, edits: dict[str, str]) -> None:
         await self.init()
@@ -401,6 +452,26 @@ class FunPayLotError(RuntimeError):
 
 
 _OFFER_ID_RE = re.compile(r"(?:offer(?:[_-]?id)?|id)=(\d+)|/offer/(\d+)")
+
+
+def _offer_id_from_anchor(anchor: Any) -> int | None:
+    """Extract the numeric offer id from a FunPay listing anchor.
+
+    Tries ``data-offer`` / ``data-id`` first, then falls back to the
+    ``href`` query string (``?id=N`` / ``?offer=N``).
+    """
+    for attr in ("data-offer", "data-id", "data-offer-id"):
+        raw = anchor.get(attr) if hasattr(anchor, "get") else None
+        if raw and str(raw).isdigit():
+            return int(raw)
+    href = anchor.get("href") if hasattr(anchor, "get") else None
+    if href:
+        match = _OFFER_ID_RE.search(href)
+        if match:
+            for group in match.groups():
+                if group and group.isdigit():
+                    return int(group)
+    return None
 
 
 def _extract_offer_id(data: Any) -> int | None:
