@@ -85,12 +85,14 @@ class FunPayClient:
         await self.init()
 
         # -- 1. fetch empty "new lot" form for the subcategory ---
+        # For *existing* lots FunPay returns {"html": "..."} via XHR; for brand
+        # new ones it often returns the full HTML page (or a snippet) directly,
+        # so we try JSON first and fall back to treating the body as HTML.
         form_headers = {
             "accept": "*/*",
-            "content-type": "application/json",
             "x-requested-with": "XMLHttpRequest",
         }
-        form_url = f"lots/offerEdit?node_id={self.fortnite_subcategory_id}"
+        form_url = f"lots/offerEdit?node_id={self.fortnite_subcategory_id}&offer=0"
         form_resp = await asyncio.to_thread(
             self._account.method, "get", form_url, form_headers, {}, False, False
         )
@@ -105,29 +107,51 @@ class FunPayClient:
                 f"FunPay вернул HTTP {form_resp.status_code} на offerEdit: {form_resp.text[:200]}"
             )
 
+        body_text = form_resp.text
+        html: str
         try:
-            html = form_resp.json().get("html", "")
-        except Exception as exc:  # noqa: BLE001
-            raise FunPayLotError(f"Cannot parse offerEdit response: {exc}") from exc
+            payload = form_resp.json()
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict) and payload.get("html"):
+            html = payload["html"]
+        else:
+            # Raw HTML (likely the full page). BeautifulSoup handles both.
+            html = body_text
+
+        if not html.strip():
+            raise FunPayLotError("offerEdit returned an empty body")
 
         bs = BeautifulSoup(html, "html.parser")
+        # Scope to the offer-editor form if we got the full page back. When
+        # FunPay returns just the form snippet (XHR path) the whole document
+        # *is* the form, so `form_root = bs` works for the fallback.
+        form_root = None
+        for form in bs.find_all("form"):
+            action = (form.get("action") or "").lower()
+            if "offersave" in action:
+                form_root = form
+                break
+        if form_root is None:
+            form_root = bs.find("form", {"class": lambda c: bool(c) and "offer" in c.lower()}) or bs
+
         fields: dict[str, str] = {"active": "", "deactivate_after_sale": ""}
-        for inp in bs.find_all("input"):
+        for inp in form_root.find_all("input"):
             name = inp.get("name")
             if not name or name in {"active", "deactivate_after_sale"}:
                 continue
             fields[name] = inp.get("value") or ""
-        for ta in bs.find_all("textarea"):
+        for ta in form_root.find_all("textarea"):
             name = ta.get("name")
             if name:
                 fields[name] = ta.text or ""
-        for sel in bs.find_all("select"):
+        for sel in form_root.find_all("select"):
             name = sel.get("name")
             if not name:
                 continue
             selected = sel.find("option", selected=True)
             fields[name] = selected["value"] if selected and selected.has_attr("value") else ""
-        for cb in bs.find_all("input", {"type": "checkbox"}, checked=True):
+        for cb in form_root.find_all("input", {"type": "checkbox"}, checked=True):
             name = cb.get("name")
             if name:
                 fields[name] = "on"
