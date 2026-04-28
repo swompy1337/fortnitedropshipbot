@@ -1,0 +1,86 @@
+"""Configuration loader.
+
+Reads `config.yaml` from the working directory (override with ``FDSBOT_CONFIG``)
+and validates it with pydantic.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, Field
+
+
+class TelegramConfig(BaseModel):
+    token: str
+    admins: list[int] = Field(default_factory=list)
+
+
+class LolzConfig(BaseModel):
+    token: str
+    secret_answer: str
+    proxy: str | None = None
+
+
+class FunPayConfig(BaseModel):
+    golden_key: str
+    user_agent: str | None = None
+    fortnite_subcategory_id: int = 1162
+    fortnite_category_id: int = 156
+    proxy: dict[str, str] | None = None
+
+
+class DatabaseConfig(BaseModel):
+    url: str = "sqlite+aiosqlite:///./data/fdsbot.sqlite3"
+
+
+class Settings(BaseModel):
+    price_markup: float = 1.20
+    currency: str = "RUB"
+    revalidate_interval_seconds: int = 300
+    max_validation_errors: int = 3
+    refresh_interval_seconds: int = 10800
+    max_image_bytes: int = 2_000_000
+    max_image_dimension: int = 4000
+    confirm_phrase: str = "ошибок нет"
+    cancel_phrase: str = "я ошибся"
+    refund_on_cancel: bool = True
+
+
+class Templates(BaseModel):
+    title: str = "Fortnite | {RARE_LINE} | {SKINS} скинов | {EMAIL_STATUS}"
+    description: str = (
+        "🎮 Fortnite аккаунт\n\n"
+        "Скины: {SKINS} | Кирки: {PICKAXES} | Эмоции: {EMOTES} | Дельтапланы: {GLIDERS}\n"
+        "Уровень: {LEVEL}\n\n"
+        "Топ-предметы:\n{RARE_LIST}\n\n"
+        "📧 Почта: {EMAIL_STATUS}\n"
+        "⏳ Отлежка: {COOLDOWN}"
+    )
+
+
+class Config(BaseModel):
+    telegram: TelegramConfig
+    lolz: LolzConfig
+    funpay: FunPayConfig
+    database: DatabaseConfig = DatabaseConfig()
+    settings: Settings = Settings()
+    templates: Templates = Templates()
+
+
+def _config_path() -> Path:
+    return Path(os.environ.get("FDSBOT_CONFIG", "config.yaml"))
+
+
+def load_config(path: str | os.PathLike[str] | None = None) -> Config:
+    """Load and validate the YAML config file."""
+    p = Path(path) if path else _config_path()
+    if not p.exists():
+        raise FileNotFoundError(
+            f"Config file '{p}' not found. Copy config.example.yaml → config.yaml first."
+        )
+    raw: dict[str, Any] = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    return Config.model_validate(raw)
