@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+*.egg
+.venv/
+venv/
+env/
+.python-version
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Project
+config.yaml
+*.db
+*.sqlite
+*.sqlite3
+*.log
+logs/
+data/
+images_cache/
+.cache/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Coverage / testing
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
