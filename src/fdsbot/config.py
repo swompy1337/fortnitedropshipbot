@@ -63,6 +63,18 @@ class Templates(BaseModel):
         "📧 Почта: {EMAIL_STATUS}\n"
         "⏳ Отлежка: {COOLDOWN}"
     )
+    # FunPay requires both Russian AND English locales. Send Russian-language
+    # text in the [en] fields and FunPay rejects the lot with "некорректное
+    # английское описание".
+    title_en: str = "Fortnite | {RARE_LINE_EN} | {SKINS} skins | {EMAIL_STATUS_EN}"
+    description_en: str = (
+        "🎮 Fortnite account\n\n"
+        "Skins: {SKINS} | Pickaxes: {PICKAXES} | Emotes: {EMOTES} | Gliders: {GLIDERS}\n"
+        "Level: {LEVEL}\n\n"
+        "Top items:\n{RARE_LIST_EN}\n\n"
+        "📧 Email: {EMAIL_STATUS_EN}\n"
+        "⏳ Cooldown: {COOLDOWN}"
+    )
 
 
 class Config(BaseModel):

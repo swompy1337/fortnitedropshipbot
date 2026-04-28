@@ -59,6 +59,8 @@ class LotCreator:
         funpay_lot_id = await self.funpay.create_lot(
             title=built.title,
             description=built.description,
+            title_en=built.title_en,
+            description_en=built.description_en,
             price=price,
             currency=self.config.settings.currency,
             image_ids=image_ids,

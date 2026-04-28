@@ -61,6 +61,8 @@ class FunPayClient:
         *,
         title: str,
         description: str,
+        title_en: str = "",
+        description_en: str = "",
         price: float,
         currency: str,
         image_ids: list[int],
@@ -179,22 +181,20 @@ class FunPayClient:
             fields[name] = value
 
         # -- 2. override with our values ----
-        # English locale: FunPay rejects lots where the [en] text is Russian
-        # ("Составление некорректного английского описания является нарушением
-        # наших правил"). Leave the English fields blank; FunPay accepts a
-        # Russian-only lot as long as [ru] is filled.
+        # FunPay's Fortnite subcategory requires BOTH locales. Empty [en] →
+        # "Заполните это поле"; Russian text in [en] → "некорректное английское
+        # описание". Both locales are filled in a language-appropriate way.
         fields["fields[summary][ru]"] = title
-        fields["fields[summary][en]"] = ""
+        fields["fields[summary][en]"] = title_en or title
         fields["fields[desc][ru]"] = description
-        fields["fields[desc][en]"] = ""
+        fields["fields[desc][en]"] = description_en or description
         fields["price"] = f"{price:.2f}"
         if currency:
             fields["currency"] = currency.upper()
         # fields[skin] is a free-text input for the Fortnite subcategory
-        # ("Укажите количество скинов персонажей"). Populate it from the
-        # Lolz checker so FunPay doesn't reject with "Заполните это поле".
-        if skin_count:
-            fields["fields[skin]"] = str(skin_count)
+        # ("Укажите количество скинов персонажей"). Always populate — FunPay
+        # rejects even 0 as "Заполните это поле" if the field is blank.
+        fields["fields[skin]"] = str(skin_count or 0)
         # Lot inventory count (the "Наличие" field on the edit page).
         fields.setdefault("amount", "1")
         fields["active"] = "on"
