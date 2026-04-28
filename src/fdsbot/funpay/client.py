@@ -29,7 +29,7 @@ class FunPayClient:
         golden_key: str,
         user_agent: str | None = None,
         proxy: dict[str, str] | None = None,
-        fortnite_subcategory_id: int = 1162,
+        fortnite_subcategory_id: int = 248,
         fortnite_category_id: int = 156,
     ) -> None:
         from FunPayAPI import Account

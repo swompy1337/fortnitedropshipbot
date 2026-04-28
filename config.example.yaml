@@ -22,8 +22,8 @@ funpay:
   # User-Agent of the browser you logged in from (improves stability).
   user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
   # FunPay subcategory ID where Fortnite-account lots will be created.
-  # Default = 1162 (Fortnite → Аккаунты). Override if FunPay changes IDs.
-  fortnite_subcategory_id: 1162
+  # Default = 248 (Fortnite → Аккаунты). Override if FunPay changes IDs.
+  fortnite_subcategory_id: 248
   # Fortnite category ID for raise_lots. Default = 156 (Fortnite).
   fortnite_category_id: 156
   # Optional proxy dict, e.g. {"https": "http://user:pass@host:port"}
