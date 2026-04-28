@@ -28,6 +28,17 @@ funpay:
   fortnite_category_id: 156
   # Optional proxy dict, e.g. {"https": "http://user:pass@host:port"}
   proxy: null
+  # Optional: hard-pin specific offerSave fields for the Fortnite form.
+  # By default the bot auto-selects the FIRST option for each <select>
+  # (server_id / fields[type] / fields[skin]). Override values here if you
+  # want a specific platform/type/skin tier. Use raw field names from the
+  # FunPay form (inspect with DevTools). Examples (IDs are illustrative,
+  # verify against your own form):
+  # lot_fields:
+  #   server_id: "1113"        # PC
+  #   fields[type]: "account"  # Account
+  #   fields[skin]: "no"       # Без редких скинов
+  lot_fields: {}
 
 database:
   url: "sqlite+aiosqlite:///./data/fdsbot.sqlite3"

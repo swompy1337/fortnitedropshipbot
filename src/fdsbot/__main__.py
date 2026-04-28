@@ -37,6 +37,7 @@ async def run() -> None:
         proxy=config.funpay.proxy,
         fortnite_subcategory_id=config.funpay.fortnite_subcategory_id,
         fortnite_category_id=config.funpay.fortnite_category_id,
+        lot_fields=config.funpay.lot_fields,
     )
     await funpay.init()
 

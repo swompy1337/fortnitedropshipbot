@@ -31,12 +31,14 @@ class FunPayClient:
         proxy: dict[str, str] | None = None,
         fortnite_subcategory_id: int = 248,
         fortnite_category_id: int = 156,
+        lot_fields: dict[str, str] | None = None,
     ) -> None:
         from FunPayAPI import Account
 
         self._account = Account(golden_key=golden_key, user_agent=user_agent, proxy=proxy)
         self.fortnite_subcategory_id = fortnite_subcategory_id
         self.fortnite_category_id = fortnite_category_id
+        self.lot_fields = dict(lot_fields or {})
         self._init_lock = asyncio.Lock()
         self._initiated = False
 
@@ -143,7 +145,21 @@ class FunPayClient:
                 value = node.text or ""
             elif tag == "select":
                 selected = node.find("option", selected=True)
-                value = selected.get("value", "") if selected else ""
+                if selected is not None:
+                    value = selected.get("value", "")
+                else:
+                    # Browser default behaviour: a <select> with no explicit
+                    # [selected] option submits the first option's value.
+                    # FunPay's Fortnite form has mandatory selects (server_id,
+                    # fields[type], fields[skin]) with no pre-selected option —
+                    # without this fallback the save fails with
+                    # "Укажите сервер" / "Заполните это поле".
+                    first_non_empty = next(
+                        (opt for opt in node.find_all("option")
+                         if opt.get("value")),
+                        None,
+                    )
+                    value = first_non_empty.get("value", "") if first_non_empty else ""
             elif tag == "input":
                 input_type = (node.get("type") or "").lower()
                 if input_type == "checkbox":
@@ -159,10 +175,14 @@ class FunPayClient:
             fields[name] = value
 
         # -- 2. override with our values ----
+        # English locale: FunPay rejects lots where the [en] text is Russian
+        # ("Составление некорректного английского описания является нарушением
+        # наших правил"). Leave the English fields blank; FunPay accepts a
+        # Russian-only lot as long as [ru] is filled.
         fields["fields[summary][ru]"] = title
-        fields["fields[summary][en]"] = title
+        fields["fields[summary][en]"] = ""
         fields["fields[desc][ru]"] = description
-        fields["fields[desc][en]"] = description
+        fields["fields[desc][en]"] = ""
         fields["price"] = f"{price:.2f}"
         if currency:
             fields["currency"] = currency.upper()
@@ -176,8 +196,13 @@ class FunPayClient:
         # the account-level token when the form didn't include it.
         if not fields.get("csrf_token") and self._account.csrf_token:
             fields["csrf_token"] = self._account.csrf_token
+        # Config-level overrides (platform, server_id, etc.) take priority
+        # over the per-call extra_fields so users can hard-pin category
+        # fields that are common to all lots.
         if extra_fields:
             fields.update(extra_fields)
+        if self.lot_fields:
+            fields.update({str(k): str(v) for k, v in self.lot_fields.items()})
 
         logger.debug(
             "FunPay offerSave fields for node %s: %s",

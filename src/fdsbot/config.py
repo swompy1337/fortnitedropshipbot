@@ -31,6 +31,9 @@ class FunPayConfig(BaseModel):
     fortnite_subcategory_id: int = 248
     fortnite_category_id: int = 156
     proxy: dict[str, str] | None = None
+    # Extra offerSave fields to force-override (platform, server_id, etc.).
+    # Use raw FunPay field names as keys. Leave empty to accept defaults.
+    lot_fields: dict[str, str] = Field(default_factory=dict)
 
 
 class DatabaseConfig(BaseModel):
