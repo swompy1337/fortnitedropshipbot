@@ -92,7 +92,10 @@ class FunPayClient:
             "accept": "*/*",
             "x-requested-with": "XMLHttpRequest",
         }
-        form_url = f"lots/offerEdit?node_id={self.fortnite_subcategory_id}&offer=0"
+        # NB: FunPay uses `node=<id>` (not `node_id=`) on the offerEdit URL.
+        # `offer=0` marks the form as "create new lot" in the POST phase; we
+        # pass it here as well to stay consistent with the browser XHR.
+        form_url = f"lots/offerEdit?node={self.fortnite_subcategory_id}&offer=0"
         form_resp = await asyncio.to_thread(
             self._account.method, "get", form_url, form_headers, {}, False, False
         )
@@ -133,7 +136,17 @@ class FunPayClient:
                 form_root = form
                 break
         if form_root is None:
-            form_root = bs.find("form", {"class": lambda c: bool(c) and "offer" in c.lower()}) or bs
+            form_root = bs.find("form", {"class": lambda c: bool(c) and "offer" in c.lower()})
+        if form_root is None:
+            # Fallback: pick the form that contains fields[summary] inputs.
+            for form in bs.find_all("form"):
+                if form.find("input", {"name": "fields[summary][ru]"}) or form.find(
+                    "textarea", {"name": "fields[summary][ru]"}
+                ):
+                    form_root = form
+                    break
+        if form_root is None:
+            form_root = bs
 
         fields: dict[str, str] = {"active": "", "deactivate_after_sale": ""}
         for inp in form_root.find_all("input"):
@@ -157,6 +170,9 @@ class FunPayClient:
                 fields[name] = "on"
 
         # -- 2. override with our values ----
+        # offer_id=0 → tells offerSave this is a *new* lot. node_id must match
+        # the subcategory the form was pulled from.
+        fields.setdefault("offer_id", "0")
         fields["node_id"] = str(self.fortnite_subcategory_id)
         fields["fields[summary][ru]"] = title
         fields["fields[summary][en]"] = title
@@ -167,13 +183,21 @@ class FunPayClient:
         fields["active"] = "on"
         fields["deactivate_after_sale"] = "on"
         fields["location"] = "trade"
-        if self._account.csrf_token:
+        # Keep csrf_token from the form if present (it's per-session and has
+        # to match what FunPay expects). Only fall back to the stored token.
+        if not fields.get("csrf_token") and self._account.csrf_token:
             fields["csrf_token"] = self._account.csrf_token
         for idx, fid in enumerate(image_ids):
             fields[f"fields[images][{idx}]"] = str(fid)
 
         if extra_fields:
             fields.update(extra_fields)
+
+        logger.debug(
+            "FunPay offerSave fields for node %s: %s",
+            self.fortnite_subcategory_id,
+            list(fields.keys()),
+        )
 
         save_headers = {
             "accept": "*/*",
