@@ -89,3 +89,27 @@ templates:
 
     ⚠️ После покупки вы получите данные от аккаунта и почты в чате FunPay.
     ⚠️ Гарантия — стандартные 24 часа.
+  # English-language variants. FunPay's Fortnite subcategory requires BOTH
+  # locales to be filled; sending Russian text in [en] fields is rejected
+  # as "некорректное английское описание".
+  title_en: "Fortnite | {RARE_LINE_EN} | {SKINS} skins | {EMAIL_STATUS_EN}"
+  description_en: |
+    🎮 Fortnite account
+
+    📊 Statistics:
+    • Skins: {SKINS}
+    • Pickaxes: {PICKAXES}
+    • Emotes: {EMOTES}
+    • Gliders: {GLIDERS}
+    • Level: {LEVEL}
+    • V-Bucks: {VBUCKS}
+    • Region: {REGION}
+
+    💎 Top items:
+    {RARE_LIST_EN}
+
+    📧 Email: {EMAIL_STATUS_EN}
+    ⏳ Cooldown: {COOLDOWN}
+
+    ⚠️ After purchase you will receive the account and email credentials in the FunPay chat.
+    ⚠️ Standard 24-hour warranty.

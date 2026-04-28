@@ -57,11 +57,19 @@ class Templates(BaseModel):
     title: str = "Fortnite | {RARE_LINE} | {SKINS} скинов | {EMAIL_STATUS}"
     description: str = (
         "🎮 Fortnite аккаунт\n\n"
-        "Скины: {SKINS} | Кирки: {PICKAXES} | Эмоции: {EMOTES} | Дельтапланы: {GLIDERS}\n"
-        "Уровень: {LEVEL}\n\n"
-        "Топ-предметы:\n{RARE_LIST}\n\n"
+        "📊 Статистика:\n"
+        "• Скины: {SKINS}\n"
+        "• Кирки: {PICKAXES}\n"
+        "• Эмоции: {EMOTES}\n"
+        "• Дельтапланы: {GLIDERS}\n"
+        "• Уровень: {LEVEL}\n"
+        "• V-Bucks: {VBUCKS}\n"
+        "• Регион: {REGION}\n\n"
+        "💎 Топ-предметы:\n{RARE_LIST}\n\n"
         "📧 Почта: {EMAIL_STATUS}\n"
-        "⏳ Отлежка: {COOLDOWN}"
+        "⏳ Отлежка: {COOLDOWN}\n\n"
+        "⚠️ После покупки вы получите данные от аккаунта и почты в чате FunPay.\n"
+        "⚠️ Гарантия — стандартные 24 часа."
     )
     # FunPay requires both Russian AND English locales. Send Russian-language
     # text in the [en] fields and FunPay rejects the lot with "некорректное
@@ -69,11 +77,20 @@ class Templates(BaseModel):
     title_en: str = "Fortnite | {RARE_LINE_EN} | {SKINS} skins | {EMAIL_STATUS_EN}"
     description_en: str = (
         "🎮 Fortnite account\n\n"
-        "Skins: {SKINS} | Pickaxes: {PICKAXES} | Emotes: {EMOTES} | Gliders: {GLIDERS}\n"
-        "Level: {LEVEL}\n\n"
-        "Top items:\n{RARE_LIST_EN}\n\n"
+        "📊 Statistics:\n"
+        "• Skins: {SKINS}\n"
+        "• Pickaxes: {PICKAXES}\n"
+        "• Emotes: {EMOTES}\n"
+        "• Gliders: {GLIDERS}\n"
+        "• Level: {LEVEL}\n"
+        "• V-Bucks: {VBUCKS}\n"
+        "• Region: {REGION}\n\n"
+        "💎 Top items:\n{RARE_LIST_EN}\n\n"
         "📧 Email: {EMAIL_STATUS_EN}\n"
-        "⏳ Cooldown: {COOLDOWN}"
+        "⏳ Cooldown: {COOLDOWN}\n\n"
+        "⚠️ After purchase you will receive the account and email "
+        "credentials in the FunPay chat.\n"
+        "⚠️ Standard 24-hour warranty."
     )
 
 
