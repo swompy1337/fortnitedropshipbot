@@ -66,46 +66,109 @@ class FunPayClient:
     ) -> int:
         """Create a new lot in the configured Fortnite subcategory.
 
-        FunPay's offer-create API takes the same fields as ``offerSave`` but
-        without ``offer_id``. We use ``Account.method`` to call ``lots/offerSave``
-        directly and parse the new offer id out of the response.
+        FunPay's web UI creates a lot in two steps:
+
+        1. ``GET /lots/offerEdit?node_id=<subcat>`` → returns an HTML form with
+           every category-specific field (platform, region, email-change,
+           hidden CSRF, etc.) pre-filled with sensible defaults. Posting
+           ``/lots/offerSave`` with **only** a handful of fields fails with
+           ``"Доступ запрещен"``.
+        2. ``POST /lots/offerSave`` with the full field set, overriding title,
+           description, price and images.
+
+        We mimic that browser flow here. If step 1 returns ``403`` it means the
+        seller hasn't activated the Fortnite subcategory in their FunPay
+        profile — surface that as a clear error.
         """
+        from bs4 import BeautifulSoup
+
         await self.init()
 
-        fields: dict[str, str] = {
-            "node_id": str(self.fortnite_subcategory_id),
-            "fields[summary][ru]": title,
-            "fields[summary][en]": title,
-            "fields[desc][ru]": description,
-            "fields[desc][en]": description,
-            "price": f"{price:.2f}",
-            "currency": currency.upper(),
-            "active": "on",
-            "deactivate_after_sale": "on",
-            "csrf_token": self._account.csrf_token or "",
-            "location": "trade",
+        # -- 1. fetch empty "new lot" form for the subcategory ---
+        form_headers = {
+            "accept": "*/*",
+            "content-type": "application/json",
+            "x-requested-with": "XMLHttpRequest",
         }
+        form_url = f"lots/offerEdit?node_id={self.fortnite_subcategory_id}"
+        form_resp = await asyncio.to_thread(
+            self._account.method, "get", form_url, form_headers, {}, False, False
+        )
+        if form_resp.status_code == 403:
+            raise FunPayLotError(
+                "FunPay 403 Forbidden при открытии формы нового лота. "
+                f"Проверьте, что подкатегория {self.fortnite_subcategory_id} активирована "
+                "в вашем профиле продавца (Профиль → Мои предложения)."
+            )
+        if form_resp.status_code != 200:
+            raise FunPayLotError(
+                f"FunPay вернул HTTP {form_resp.status_code} на offerEdit: {form_resp.text[:200]}"
+            )
+
+        try:
+            html = form_resp.json().get("html", "")
+        except Exception as exc:  # noqa: BLE001
+            raise FunPayLotError(f"Cannot parse offerEdit response: {exc}") from exc
+
+        bs = BeautifulSoup(html, "html.parser")
+        fields: dict[str, str] = {"active": "", "deactivate_after_sale": ""}
+        for inp in bs.find_all("input"):
+            name = inp.get("name")
+            if not name or name in {"active", "deactivate_after_sale"}:
+                continue
+            fields[name] = inp.get("value") or ""
+        for ta in bs.find_all("textarea"):
+            name = ta.get("name")
+            if name:
+                fields[name] = ta.text or ""
+        for sel in bs.find_all("select"):
+            name = sel.get("name")
+            if not name:
+                continue
+            selected = sel.find("option", selected=True)
+            fields[name] = selected["value"] if selected and selected.has_attr("value") else ""
+        for cb in bs.find_all("input", {"type": "checkbox"}, checked=True):
+            name = cb.get("name")
+            if name:
+                fields[name] = "on"
+
+        # -- 2. override with our values ----
+        fields["node_id"] = str(self.fortnite_subcategory_id)
+        fields["fields[summary][ru]"] = title
+        fields["fields[summary][en]"] = title
+        fields["fields[desc][ru]"] = description
+        fields["fields[desc][en]"] = description
+        fields["price"] = f"{price:.2f}"
+        fields["currency"] = currency.upper()
+        fields["active"] = "on"
+        fields["deactivate_after_sale"] = "on"
+        fields["location"] = "trade"
+        if self._account.csrf_token:
+            fields["csrf_token"] = self._account.csrf_token
         for idx, fid in enumerate(image_ids):
             fields[f"fields[images][{idx}]"] = str(fid)
 
         if extra_fields:
             fields.update(extra_fields)
 
-        headers = {
+        save_headers = {
             "accept": "*/*",
             "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
             "x-requested-with": "XMLHttpRequest",
         }
         resp = await asyncio.to_thread(
-            self._account.method, "post", "lots/offerSave", headers, fields, False, True
+            self._account.method, "post", "lots/offerSave", save_headers, fields, False, True
         )
         data = resp.json()
         if data.get("error"):
             raise FunPayLotError(f"FunPay rejected new lot: {data.get('error')}")
-        new_id = data.get("offer") or data.get("offer_id") or data.get("id")
+        new_id = data.get("offer") or data.get("offer_id") or data.get("id") or data.get("url", "").split("id=")[-1]
         if not new_id:
             raise FunPayLotError(f"No offer id in response: {data!r}")
-        return int(new_id)
+        try:
+            return int(new_id)
+        except (TypeError, ValueError) as exc:
+            raise FunPayLotError(f"Unexpected offer id {new_id!r}: {exc}") from exc
 
     async def update_lot_fields(self, lot_id: int, edits: dict[str, str]) -> None:
         await self.init()
