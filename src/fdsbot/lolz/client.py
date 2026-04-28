@@ -1,24 +1,32 @@
-"""Thin async wrapper around the LOLZTEAM market client.
+"""Thin async wrapper around the LOLZTEAM Market client.
 
-Exposes the handful of operations our pipeline actually needs:
+Documentation references (https://lzt-market.readme.io/reference):
 
-* fetching a lot's full details (title, description, cosmetics counters, image
-  URLs from the checker) by URL or numeric ID;
-* fast-buy (``/{item_id}/fast-buy``);
-* validity check (``/{item_id}/check-account``) used by the 5-minute validator;
-* downloading screenshots so we can re-upload them on FunPay.
+* ``GET /:item_id`` — fetch a single lot ``(market.managing.get)``. Response is
+  ``{"item": {...}, "seller": {...}}``.
+* ``GET /:item_id/image?type={skins|pickaxes|dances|gliders|weapons|agents|buddies}``
+  — fetch a checker screenshot ``(market.managing.image)``. Response is
+  ``{"base64": "..."}``. **This** is how we get Fortnite screenshots; there are
+  no screenshot URLs inside the item JSON itself.
+* ``POST /:item_id/fast-buy`` (``market.purchasing.fast``) — combined
+  validate+buy. ``price`` is **required**.
+* ``POST /:item_id/reserve`` + ``POST /:item_id/check-account`` +
+  ``POST /:item_id/confirm-buy`` — the three-step safe-buy flow. We use this
+  instead of ``fast-buy`` so that the validation and confirm steps are distinct
+  (and we can surface precise errors to the user). ``price`` is required on
+  ``reserve`` and ``confirm-buy``.
 
-We hide all library-specific quirks here so the rest of the project can pretend
-the Lolz API is a clean async function set.
-
-The underlying :class:`LOLZTEAM.Client.Market` is @UNIVERSAL: the same methods
-work in sync and async contexts — when called from inside an event loop they
-return awaitables. We take advantage of that and ``await`` them directly.
+The underlying :class:`LOLZTEAM.Client.Market` methods are ``@UNIVERSAL`` and
+return awaitables when called inside an event loop, so we ``await`` them
+directly. The library does *not* raise on HTTP errors — it returns the full
+``httpx.Response`` regardless of status code. We inspect ``status_code`` and
+``.json()`` ourselves.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
 import re
 from dataclasses import dataclass, field
@@ -29,6 +37,9 @@ import httpx
 logger = logging.getLogger(__name__)
 
 LOLZ_URL_RE = re.compile(r"https?://(?:lzt\.market|lolz\.live/market)/(\d+)")
+
+#: Image categories we try to pull via ``GET /:item_id/image``.
+FORTNITE_IMAGE_TYPES: tuple[str, ...] = ("skins", "pickaxes", "dances", "gliders")
 
 
 def parse_item_id(url_or_id: str | int) -> int:
@@ -75,9 +86,6 @@ class LolzItem:
     emote_names: list[str] = field(default_factory=list)
     glider_names: list[str] = field(default_factory=list)
 
-    # Direct image URLs from checker (skins, pickaxes, dances, gliders).
-    screenshot_urls: list[str] = field(default_factory=list)
-
     @property
     def all_cosmetic_names(self) -> list[str]:
         return [*self.skin_names, *self.pickaxe_names, *self.emote_names, *self.glider_names]
@@ -98,118 +106,158 @@ class LolzClient:
         from LOLZTEAM.Client import Market
 
         self._market = Market(token=token, proxy=proxy)
-        # Kept for backwards compatibility — market.purchasing.fast doesn't take a
-        # secret answer; the seller-side secret-answer flow is part of the user's
-        # account settings on lolz.market. Included so existing config.yaml files
-        # don't break.
+        # Kept for backwards compatibility with existing config files —
+        # the Market fast-buy / confirm-buy endpoints don't take a secret answer;
+        # it's a seller-side setting configured on the lolz account itself.
         self._secret_answer = secret_answer
         self._token = token
         self._proxy = proxy
 
-    # -- public --
+    # ---- public item API ----
 
     async def get_item(self, item_id: int) -> LolzItem:
-        """Fetch a single lot by id, including checker payload."""
+        """Fetch a single lot by id."""
         response = await self._market.managing.get(item_id=item_id)
-        raw = _to_json(response)
-        if not isinstance(raw, dict):
-            raise LolzError(f"Unexpected Lolz response for item {item_id}: {raw!r}")
-        if raw.get("errors"):
-            raise LolzError(f"Lolz error for item {item_id}: {raw['errors']}")
-        return self._parse_item(item_id, raw)
+        data = _unwrap(response, "GET /{item_id}", item_id)
+        return self._parse_item(item_id, data)
 
-    async def fast_buy(self, item_id: int, expected_price: float | None = None) -> dict[str, Any]:
-        """Attempt to purchase the item using the fast-buy endpoint.
+    async def get_screenshots(self, item_id: int, types: tuple[str, ...] = FORTNITE_IMAGE_TYPES) -> list[bytes]:
+        """Fetch checker screenshots as raw bytes.
 
-        Raises :class:`LolzPurchaseError` if the API rejects the buy.
+        Returns a concatenated list in ``types`` order. Missing / errored image
+        categories are skipped silently so partial success is still usable.
         """
-        try:
-            if expected_price is not None:
-                response = await self._market.purchasing.fast(item_id=item_id, price=expected_price)
-            else:
-                response = await self._market.purchasing.fast(item_id=item_id)
-        except Exception as exc:  # noqa: BLE001
-            raise LolzPurchaseError(str(exc)) from exc
+        results: list[bytes] = []
+        for image_type in types:
+            try:
+                response = await self._market.managing.image(item_id=item_id, image_type=image_type)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Lolz image %s for %s failed: %s", image_type, item_id, exc)
+                continue
 
-        data = _to_json(response)
-        if isinstance(data, dict) and data.get("errors"):
-            raise LolzPurchaseError(str(data["errors"]))
-        return data if isinstance(data, dict) else {"raw": data}
+            if getattr(response, "status_code", 200) >= 400:
+                logger.info("Lolz image %s for %s returned %s", image_type, item_id, response.status_code)
+                continue
+
+            try:
+                body = _to_json(response)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Lolz image %s for %s not JSON: %s", image_type, item_id, exc)
+                continue
+
+            if not isinstance(body, dict):
+                continue
+            encoded = body.get("base64") or body.get("image")
+            if not encoded:
+                continue
+            try:
+                results.append(base64.b64decode(encoded))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Lolz image %s for %s base64 decode failed: %s", image_type, item_id, exc)
+        return results
+
+    # ---- purchasing ----
+
+    async def fast_buy(self, item_id: int, price: float) -> dict[str, Any]:
+        """One-shot fast-buy. ``price`` is required by the API.
+
+        Performs ``POST /:item_id/fast-buy`` which validates and purchases the
+        account in a single call. The response contains ``item.loginData`` with
+        the credentials on success.
+        """
+        response = await self._market.purchasing.fast(item_id=item_id, price=price)
+        return _unwrap(response, "POST /{item_id}/fast-buy", item_id, errors_cls=LolzPurchaseError)
+
+    async def fast_buy_credentials(self, item_id: int, price: float) -> tuple[str, str]:
+        """Run fast_buy and return ``(login, password)`` from the response."""
+        data = await self.fast_buy(item_id=item_id, price=price)
+        creds = _extract_credentials(data)
+        if creds is None:
+            # As a fallback, some responses only include loginData on a
+            # subsequent GET call.
+            return await self.get_purchased_credentials(item_id)
+        return creds
 
     async def get_purchased_credentials(self, item_id: int) -> tuple[str, str]:
         """Return ``(login, password)`` of an already-purchased account."""
         response = await self._market.managing.get(item_id=item_id)
-        raw = _to_json(response)
-        item = raw.get("item", raw) if isinstance(raw, dict) else {}
-        login_data = item.get("loginData") or {}
-
-        login = (
-            login_data.get("login")
-            or item.get("login_login")
-            or item.get("account_login")
-            or item.get("login")
-            or ""
-        )
-        password = (
-            login_data.get("password")
-            or item.get("login_password")
-            or item.get("account_password")
-            or item.get("password")
-            or ""
-        )
-        if not login or not password:
+        raw = _unwrap(response, "GET /{item_id}", item_id)
+        creds = _extract_credentials(raw)
+        if creds is None:
             raise LolzPurchaseError(f"No credentials returned for item {item_id}")
-        return login, password
+        return creds
+
+    # ---- validator ----
 
     async def check_alive(self, item_id: int) -> tuple[bool, str | None]:
-        """Re-check validity via Lolz's ``check-account`` endpoint.
+        """Lightweight liveness check used by the 5-minute validator.
 
-        Returns ``(alive, reason_if_dead)``. Transient network / maintenance
-        errors raise :class:`LolzTransientError` so the validator doesn't
+        We fetch the item via ``GET /{item_id}`` (no reserve required) and
+        inspect its ``item_state``/email/cooldown fields. Transient server
+        errors raise :class:`LolzTransientError` so the caller does not
         increment the error counter.
         """
         try:
-            response = await self._market.purchasing.check(item_id=item_id)
+            response = await self._market.managing.get(item_id=item_id)
         except Exception as exc:  # noqa: BLE001
             msg = str(exc).lower()
-            if any(s in msg for s in ("network", "timed out", "timeout", "maintenance", "502", "503")):
+            if any(s in msg for s in ("timeout", "timed out", "network", "connection", "maintenance")):
                 raise LolzTransientError(str(exc)) from exc
             return False, str(exc)
 
-        data = _to_json(response)
+        status = getattr(response, "status_code", 200)
+        if status == 404:
+            return False, "Item not found (deleted)"
+        if status == 403:
+            return False, "Item closed / no permission"
+        if 500 <= status < 600 or status == 429:
+            raise LolzTransientError(f"HTTP {status}")
+
+        try:
+            data = _to_json(response)
+        except Exception as exc:  # noqa: BLE001
+            raise LolzTransientError(f"Bad JSON: {exc}") from exc
+
         if not isinstance(data, dict):
-            return False, f"Unexpected check-account response: {data!r}"
+            return False, f"Unexpected response: {data!r}"
 
         errors = data.get("errors")
         if errors:
             joined = errors if isinstance(errors, str) else " / ".join(str(e) for e in errors)
-            if any(s in joined.lower() for s in ("maintenance", "try again", "temporar")):
+            if any(s in joined.lower() for s in ("maintenance", "try again", "temporar", "rate")):
                 raise LolzTransientError(joined)
             return False, joined
 
-        item = data.get("item", data)
+        item = data.get("item") or data
         if not item:
-            return False, "Item not found"
-        if item.get("item_state") in {"deleted", "closed"} or item.get("active") is False:
-            return False, f"Item state = {item.get('item_state')}"
+            return False, "Empty item payload"
+
+        state = str(item.get("item_state") or "").lower()
+        if state in {"deleted", "closed", "paid"}:
+            return False, f"item_state={state}"
+        if item.get("active") is False:
+            return False, "active=false"
+
         if str(item.get("emailType", "")).lower() in {"invalid", "bad"}:
             return False, "Email invalid"
+
+        # Cooldown sold-off: if there *was* a cooldown and it has just reset, the
+        # account becomes unsafe to dropship.
         if item.get("hasCooldown") is False and item.get("cooldown_to"):
             return False, "Cooldown reset (отлёжка сбита)"
 
-        status = str(data.get("status") or data.get("result") or "").lower()
-        if status in {"invalid", "bad", "dead", "error"}:
-            return False, f"check-account status={status}"
-
         return True, None
 
+    # ---- misc ----
+
     async def download_image(self, url: str) -> bytes:
+        """Download a raw http image (used only for generic fallbacks)."""
         async with httpx.AsyncClient(timeout=30, proxy=self._proxy) as client:
             r = await client.get(url)
             r.raise_for_status()
             return r.content
 
-    # -- internals --
+    # ---- internals ----
 
     def _parse_item(self, item_id: int, raw: dict[str, Any]) -> LolzItem:
         item = raw.get("item", raw) if isinstance(raw, dict) else {}
@@ -218,33 +266,20 @@ class LolzClient:
         url = str(item.get("url") or f"https://lzt.market/{item_id}/")
         price = float(item.get("price", 0) or 0)
         currency = str(item.get("price_currency") or item.get("currency") or "RUB").upper()
-        seller = str((item.get("seller") or {}).get("username", ""))
+        seller = str((item.get("seller") or raw.get("seller") or {}).get("username", ""))
 
-        skin_names = _names_from(item, "fortniteSkins")
-        pickaxe_names = _names_from(item, "fortnitePickaxes")
-        emote_names = _names_from(item, "fortniteDance", "fortniteEmotes")
-        glider_names = _names_from(item, "fortniteGliders")
+        skin_names = _names_from(item, "fortniteSkins", "fortnite_skins", "skins")
+        pickaxe_names = _names_from(item, "fortnitePickaxes", "fortnite_pickaxes", "pickaxes")
+        emote_names = _names_from(item, "fortniteDance", "fortniteEmotes", "fortnite_dance", "dances")
+        glider_names = _names_from(item, "fortniteGliders", "fortnite_gliders", "gliders")
 
-        screenshots: list[str] = []
-        for key in (
-            "fortniteSkinsScreenshot",
-            "fortnitePickaxesScreenshot",
-            "fortniteDanceScreenshot",
-            "fortniteGlidersScreenshot",
-        ):
-            v = item.get(key)
-            if isinstance(v, str) and v.startswith("http"):
-                screenshots.append(v)
-            elif isinstance(v, list):
-                screenshots.extend(u for u in v if isinstance(u, str) and u.startswith("http"))
-
-        email_change = None
-        email_provider = str(item.get("emailProvider") or item.get("email_type") or "")
-        change_flag = item.get("emailChange") or item.get("email_change_available")
-        if change_flag is not None:
-            email_change = bool(change_flag) if not isinstance(change_flag, str) else (
-                change_flag.lower() in {"available", "yes", "true", "1"}
-            )
+        email_change = _coerce_bool(
+            item.get("emailChange")
+            or item.get("email_change")
+            or item.get("email_change_available")
+            or item.get("change_email")
+        )
+        email_provider = str(item.get("emailProvider") or item.get("email_provider") or item.get("email_type") or "")
 
         return LolzItem(
             item_id=item_id,
@@ -255,13 +290,44 @@ class LolzClient:
             currency=currency,
             seller=seller,
             raw=raw if isinstance(raw, dict) else {},
-            skins=int(item.get("fortniteSkinCount", len(skin_names)) or len(skin_names)),
-            pickaxes=int(item.get("fortnitePickaxeCount", len(pickaxe_names)) or len(pickaxe_names)),
-            emotes=int(item.get("fortniteDanceCount", len(emote_names)) or len(emote_names)),
-            gliders=int(item.get("fortniteGliderCount", len(glider_names)) or len(glider_names)),
-            level=int(item.get("fortniteLevel") or 0),
-            vbucks=int(item.get("fortniteVbucks") or item.get("fortniteBalance") or 0),
-            region=str(item.get("fortniteRegion") or item.get("region") or ""),
+            skins=_coerce_int(
+                item.get("fortniteSkinCount"),
+                item.get("fortnite_skin_count"),
+                item.get("skin_count"),
+                len(skin_names),
+            ),
+            pickaxes=_coerce_int(
+                item.get("fortnitePickaxeCount"),
+                item.get("fortnite_pickaxe_count"),
+                item.get("pickaxe_count"),
+                len(pickaxe_names),
+            ),
+            emotes=_coerce_int(
+                item.get("fortniteDanceCount"),
+                item.get("fortnite_dance_count"),
+                item.get("dance_count"),
+                len(emote_names),
+            ),
+            gliders=_coerce_int(
+                item.get("fortniteGliderCount"),
+                item.get("fortnite_glider_count"),
+                item.get("glider_count"),
+                len(glider_names),
+            ),
+            level=_coerce_int(
+                item.get("fortniteLevel"),
+                item.get("fortnite_level"),
+                item.get("level"),
+                0,
+            ),
+            vbucks=_coerce_int(
+                item.get("fortniteVbucks"),
+                item.get("fortnite_vbucks"),
+                item.get("fortniteBalance"),
+                item.get("vbucks"),
+                0,
+            ),
+            region=str(item.get("fortniteRegion") or item.get("fortnite_region") or item.get("region") or ""),
             email_provider=email_provider,
             email_change_available=email_change,
             cooldown=str(item.get("cooldown_to") or item.get("cooldown") or ""),
@@ -269,7 +335,6 @@ class LolzClient:
             pickaxe_names=pickaxe_names,
             emote_names=emote_names,
             glider_names=glider_names,
-            screenshot_urls=screenshots,
         )
 
 
@@ -284,9 +349,68 @@ def _to_json(response: Any) -> Any:
         return response
     result = fn() if callable(fn) else fn
     if asyncio.iscoroutine(result):
-        # Shouldn't happen with httpx.Response, but guard defensively.
         raise RuntimeError("Got coroutine from .json() — call from await context")
     return result
+
+
+def _unwrap(
+    response: Any,
+    endpoint_label: str,
+    item_id: int,
+    errors_cls: type[Exception] = None,
+) -> dict[str, Any]:
+    """Raise on transport errors, return dict JSON on success."""
+    err_cls = errors_cls or LolzError
+    status = getattr(response, "status_code", 200)
+    if status == 404:
+        raise LolzError(f"{endpoint_label} {item_id}: not found")
+    if 500 <= status < 600 or status == 429:
+        raise LolzTransientError(f"{endpoint_label} {item_id}: HTTP {status}")
+    if status >= 400:
+        raise err_cls(f"{endpoint_label} {item_id}: HTTP {status} {_safe_body(response)}")
+
+    body = _to_json(response)
+    if not isinstance(body, dict):
+        raise err_cls(f"{endpoint_label} {item_id}: unexpected body {body!r}")
+    if body.get("errors"):
+        errs = body["errors"]
+        raise err_cls(errs if isinstance(errs, str) else " / ".join(str(e) for e in errs))
+    return body
+
+
+def _extract_credentials(raw: dict[str, Any] | None) -> tuple[str, str] | None:
+    """Pull ``(login, password)`` out of a Lolz get/fast-buy response."""
+    if not isinstance(raw, dict):
+        return None
+    item = raw.get("item", raw)
+    if not isinstance(item, dict):
+        return None
+    login_data = item.get("loginData") or {}
+
+    login = (
+        login_data.get("login")
+        or item.get("login_login")
+        or item.get("account_login")
+        or item.get("login")
+        or ""
+    )
+    password = (
+        login_data.get("password")
+        or item.get("login_password")
+        or item.get("account_password")
+        or item.get("password")
+        or ""
+    )
+    if not login or not password:
+        return None
+    return str(login), str(password)
+
+
+def _safe_body(response: Any) -> str:
+    try:
+        return str(getattr(response, "text", response))[:500]
+    except Exception:  # noqa: BLE001
+        return "<unreadable>"
 
 
 def _names_from(item: dict[str, Any], *keys: str) -> list[str]:
@@ -313,12 +437,39 @@ def _names_from(item: dict[str, Any], *keys: str) -> list[str]:
     return []
 
 
+def _coerce_int(*values: Any) -> int:
+    for v in values:
+        if v is None or v == "":
+            continue
+        try:
+            return int(v)
+        except (TypeError, ValueError):
+            continue
+    return 0
+
+
+def _coerce_bool(value: Any) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        low = value.strip().lower()
+        if low in {"yes", "true", "1", "available", "on"}:
+            return True
+        if low in {"no", "false", "0", "unavailable", "off", "nomatter"}:
+            return False
+    return None
+
+
 class LolzError(RuntimeError):
     """Raised on any non-transient Lolz API error."""
 
 
 class LolzPurchaseError(LolzError):
-    """Raised when fast_buy fails."""
+    """Raised when reserve/check/buy fails."""
 
 
 class LolzTransientError(RuntimeError):

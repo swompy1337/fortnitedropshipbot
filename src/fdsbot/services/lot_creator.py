@@ -104,12 +104,14 @@ class LotCreator:
         return lot
 
     async def _upload_images(self, item: LolzItem) -> list[int]:
-        if not item.screenshot_urls:
+        # Checker screenshots are fetched as base64 via
+        # GET /:item_id/image?type={skins|pickaxes|dances|gliders}.
+        raw_images = await self.lolz.get_screenshots(item.item_id)
+        if not raw_images:
             return []
 
-        async def _process(url: str) -> int | None:
+        async def _process(raw: bytes, idx: int) -> int | None:
             try:
-                raw = await self.lolz.download_image(url)
                 compressed = compress_image(
                     raw,
                     max_dimension=self.config.settings.max_image_dimension,
@@ -120,10 +122,10 @@ class LotCreator:
                     upload_offer_image, self.funpay.account, compressed.data
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.warning("Skipping image %s: %s", url, exc)
+                logger.warning("Skipping screenshot #%d for %s: %s", idx, item.item_id, exc)
                 return None
 
-        results = await asyncio.gather(*(_process(u) for u in item.screenshot_urls))
+        results = await asyncio.gather(*(_process(img, i) for i, img in enumerate(raw_images)))
         return [r for r in results if r is not None]
 
 

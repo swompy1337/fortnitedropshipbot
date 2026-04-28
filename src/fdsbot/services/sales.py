@@ -155,8 +155,10 @@ class SalesService:
             return
 
         try:
-            await self.lolz.fast_buy(lolz_item_id)
-            login, password = await self.lolz.get_purchased_credentials(lolz_item_id)
+            # Lolz fast-buy requires the current price. Refetch the lot so we
+            # don't race with a seller-side price change.
+            fresh = await self.lolz.get_item(lolz_item_id)
+            login, password = await self.lolz.fast_buy_credentials(lolz_item_id, fresh.price)
         except LolzPurchaseError as exc:
             logger.error("Fast-buy failed for %s: %s", lolz_item_id, exc)
             await self.funpay.send_message(
