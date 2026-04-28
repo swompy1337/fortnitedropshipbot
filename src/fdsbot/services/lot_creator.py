@@ -62,6 +62,8 @@ class LotCreator:
             price=price,
             currency=self.config.settings.currency,
             image_ids=image_ids,
+            platform=item.platform,
+            skin_count=item.skins,
         )
 
         async with self.db.session() as session:

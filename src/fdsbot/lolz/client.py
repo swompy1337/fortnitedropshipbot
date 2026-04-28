@@ -76,6 +76,8 @@ class LolzItem:
     level: int = 0
     vbucks: int = 0
     region: str = ""
+    # "pc" / "ps" / "xbox" / "" — used to pick the FunPay platform select.
+    platform: str = ""
     email_provider: str = ""
     email_change_available: bool | None = None
     cooldown: str = ""
@@ -328,6 +330,7 @@ class LolzClient:
                 0,
             ),
             region=str(item.get("fortniteRegion") or item.get("fortnite_region") or item.get("region") or ""),
+            platform=_detect_platform(item, title, desc),
             email_provider=email_provider,
             email_change_available=email_change,
             cooldown=str(item.get("cooldown_to") or item.get("cooldown") or ""),
@@ -446,6 +449,31 @@ def _coerce_int(*values: Any) -> int:
         except (TypeError, ValueError):
             continue
     return 0
+
+
+def _detect_platform(item: dict[str, Any], title: str = "", desc: str = "") -> str:
+    """Return ``"pc"`` / ``"ps"`` / ``"xbox"`` or ``""`` when unknown."""
+    # Explicit checker fields first.
+    for key in ("fortnitePlatform", "fortnite_platform", "platform"):
+        val = item.get(key)
+        if not val:
+            continue
+        s = str(val).lower()
+        if any(tag in s for tag in ("pc", "epic", "windows")):
+            return "pc"
+        if any(tag in s for tag in ("ps", "playstation", "sony")):
+            return "ps"
+        if "xbox" in s or "microsoft" in s:
+            return "xbox"
+    # Fall back to title / description heuristics.
+    haystack = f"{title} {desc}".lower()
+    if "playstation" in haystack or " psn" in haystack or " ps4" in haystack or " ps5" in haystack:
+        return "ps"
+    if "xbox" in haystack:
+        return "xbox"
+    # Fortnite aккаунты on Lolz are overwhelmingly PC-bound (Epic Games Store).
+    # If nothing matches assume PC as a sensible default.
+    return "pc"
 
 
 def _coerce_bool(value: Any) -> bool | None:

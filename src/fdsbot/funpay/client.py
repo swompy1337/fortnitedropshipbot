@@ -64,6 +64,8 @@ class FunPayClient:
         price: float,
         currency: str,
         image_ids: list[int],
+        platform: str = "",
+        skin_count: int = 0,
         extra_fields: dict[str, str] | None = None,
     ) -> int:
         """Create a new lot in the configured Fortnite subcategory.
@@ -147,13 +149,15 @@ class FunPayClient:
                 selected = node.find("option", selected=True)
                 if selected is not None:
                     value = selected.get("value", "")
+                elif name == "server_id" and platform:
+                    # FunPay's Fortnite platform list looks like
+                    # "(PC) Battle Royale", "(PS) Battle Royale", "(Xbox) Battle Royale",
+                    # + Save the World variants. Pick the Battle Royale option for
+                    # the detected platform.
+                    value = _choose_platform_option(node, platform)
                 else:
                     # Browser default behaviour: a <select> with no explicit
                     # [selected] option submits the first option's value.
-                    # FunPay's Fortnite form has mandatory selects (server_id,
-                    # fields[type], fields[skin]) with no pre-selected option —
-                    # without this fallback the save fails with
-                    # "Укажите сервер" / "Заполните это поле".
                     first_non_empty = next(
                         (opt for opt in node.find_all("option")
                          if opt.get("value")),
@@ -186,6 +190,13 @@ class FunPayClient:
         fields["price"] = f"{price:.2f}"
         if currency:
             fields["currency"] = currency.upper()
+        # fields[skin] is a free-text input for the Fortnite subcategory
+        # ("Укажите количество скинов персонажей"). Populate it from the
+        # Lolz checker so FunPay doesn't reject with "Заполните это поле".
+        if skin_count:
+            fields["fields[skin]"] = str(skin_count)
+        # Lot inventory count (the "Наличие" field on the edit page).
+        fields.setdefault("amount", "1")
         fields["active"] = "on"
         fields["deactivate_after_sale"] = "on"
         fields["location"] = "trade"
@@ -334,3 +345,41 @@ class FunPayClient:
 
 class FunPayLotError(RuntimeError):
     pass
+
+
+_PLATFORM_MARKERS: dict[str, tuple[str, ...]] = {
+    "pc": ("(pc)", "pc "),
+    "ps": ("(ps)", "(ps4)", "(ps5)", "playstation", "(psn)"),
+    "xbox": ("(xbox)", "xbox"),
+}
+
+
+def _choose_platform_option(select_node: Any, platform: str) -> str:
+    """Find the <option> matching ``platform`` on a FunPay platform select.
+
+    The Fortnite platform list is rendered as
+    ``(PC) Battle Royale`` / ``(PS) Battle Royale`` / ``(Xbox) Battle Royale``
+    plus ``Save the World`` variants. We prefer "Battle Royale" because it's
+    the mode 99% of dropshippable accounts are tied to. Returns the option
+    ``value`` attribute (a numeric id) or ``""`` if no match.
+    """
+    platform = (platform or "").lower().strip()
+    markers = _PLATFORM_MARKERS.get(platform, ())
+    if not markers:
+        return ""
+
+    options = [opt for opt in select_node.find_all("option") if opt.get("value")]
+    if not options:
+        return ""
+
+    # First pass: platform match + Battle Royale preference.
+    for opt in options:
+        text = opt.get_text(strip=True).lower()
+        if any(m in text for m in markers) and "battle royale" in text:
+            return opt.get("value", "")
+    # Second pass: any option matching the platform tag.
+    for opt in options:
+        text = opt.get_text(strip=True).lower()
+        if any(m in text for m in markers):
+            return opt.get("value", "")
+    return ""
