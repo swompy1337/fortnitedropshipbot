@@ -1,0 +1,80 @@
+# Fortnite Dropship Bot — example configuration.
+# Copy to `config.yaml` and fill in your real credentials before launching the bot.
+
+telegram:
+  # Bot token from @BotFather
+  token: "123456:REPLACE_ME"
+  # Telegram user IDs of admins. Only these users may operate the bot.
+  admins:
+    - 123456789
+
+lolz:
+  # Lolzteam Market API token (https://zelenka.guru/account/api)
+  token: "REPLACE_ME"
+  # Your secret answer used during fast-buy on lzt.market.
+  secret_answer: "REPLACE_ME"
+  # Optional proxy: "protocol://[user:pass@]host:port"
+  proxy: null
+
+funpay:
+  # golden_key cookie value of your FunPay account (https://funpay.com)
+  golden_key: "REPLACE_ME"
+  # User-Agent of the browser you logged in from (improves stability).
+  user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  # FunPay subcategory ID where Fortnite-account lots will be created.
+  # Default = 1162 (Fortnite → Аккаунты). Override if FunPay changes IDs.
+  fortnite_subcategory_id: 1162
+  # Fortnite category ID for raise_lots. Default = 156 (Fortnite).
+  fortnite_category_id: 156
+  # Optional proxy dict, e.g. {"https": "http://user:pass@host:port"}
+  proxy: null
+
+database:
+  url: "sqlite+aiosqlite:///./data/fdsbot.sqlite3"
+
+settings:
+  # Markup applied to the Lolz price when generating the FunPay price (1.20 = +20%).
+  price_markup: 1.20
+  # Currency on FunPay: RUB / USD / EUR. Used for price formatting.
+  currency: "RUB"
+  # How often (in seconds) to revalidate every active lot in DB.
+  revalidate_interval_seconds: 300
+  # Max consecutive validation errors before a lot is removed.
+  max_validation_errors: 3
+  # How often (in seconds) to call FunPay raise_lots to keep listings fresh.
+  refresh_interval_seconds: 10800  # 3 hours
+  # FunPay 2 MB hard limit per offer image. We give ourselves some headroom.
+  max_image_bytes: 2_000_000
+  # Resize threshold — images longer than this on either side get scaled down.
+  max_image_dimension: 4000
+  # Phrases the buyer must use to confirm/cancel.
+  confirm_phrase: "ошибок нет"
+  cancel_phrase: "я ошибся"
+  # If true, bot calls account.refund() when buyer says they made a mistake.
+  refund_on_cancel: true
+
+templates:
+  # Title template. {RARE_LINE} is the comma-joined list of rare items
+  # (or empty); {SKINS}/{VBUCKS}/{LEVEL}/{EMAIL_STATUS} are filled in.
+  title: "Fortnite | {RARE_LINE} | {SKINS} скинов | {EMAIL_STATUS}"
+  # Same placeholders, plus {PICKAXES}, {EMOTES}, {GLIDERS}, {COOLDOWN}, {REGION}.
+  description: |
+    🎮 Fortnite аккаунт
+
+    📊 Статистика:
+    • Скины: {SKINS}
+    • Кирки: {PICKAXES}
+    • Эмоции: {EMOTES}
+    • Дельтапланы: {GLIDERS}
+    • Уровень: {LEVEL}
+    • V-Bucks: {VBUCKS}
+    • Регион: {REGION}
+
+    💎 Топ-предметы:
+    {RARE_LIST}
+
+    📧 Почта: {EMAIL_STATUS}
+    ⏳ Отлежка: {COOLDOWN}
+
+    ⚠️ После покупки вы получите данные от аккаунта и почты в чате FunPay.
+    ⚠️ Гарантия — стандартные 24 часа.
