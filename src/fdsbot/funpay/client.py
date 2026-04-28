@@ -192,9 +192,10 @@ class FunPayClient:
         if currency:
             fields["currency"] = currency.upper()
         # fields[skin] is a free-text input for the Fortnite subcategory
-        # ("Укажите количество скинов персонажей"). Always populate — FunPay
-        # rejects even 0 as "Заполните это поле" if the field is blank.
-        fields["fields[skin]"] = str(skin_count or 0)
+        # ("Укажите количество скинов персонажей"). Must be >= 1 — FunPay
+        # rejects empty AND "0" as "Заполните это поле". Clamp up to 1 when
+        # the Lolz checker didn't surface a value.
+        fields["fields[skin]"] = str(max(int(skin_count or 0), 1))
         # Lot inventory count (the "Наличие" field on the edit page).
         fields.setdefault("amount", "1")
         fields["active"] = "on"

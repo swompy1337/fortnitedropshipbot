@@ -121,7 +121,14 @@ class LolzClient:
         """Fetch a single lot by id."""
         response = await self._market.managing.get(item_id=item_id)
         data = _unwrap(response, "GET /{item_id}", item_id)
-        return self._parse_item(item_id, data)
+        item = self._parse_item(item_id, data)
+        logger.info(
+            "Lolz item %s parsed: skins=%d pickaxes=%d emotes=%d gliders=%d "
+            "level=%d vbucks=%d region=%r platform=%r",
+            item_id, item.skins, item.pickaxes, item.emotes, item.gliders,
+            item.level, item.vbucks, item.region, item.platform,
+        )
+        return item
 
     async def get_screenshots(self, item_id: int, types: tuple[str, ...] = FORTNITE_IMAGE_TYPES) -> list[bytes]:
         """Fetch checker screenshots as raw bytes.
@@ -270,10 +277,16 @@ class LolzClient:
         currency = str(item.get("price_currency") or item.get("currency") or "RUB").upper()
         seller = str((item.get("seller") or raw.get("seller") or {}).get("username", ""))
 
-        skin_names = _names_from(item, "fortniteSkins", "fortnite_skins", "skins")
-        pickaxe_names = _names_from(item, "fortnitePickaxes", "fortnite_pickaxes", "pickaxes")
-        emote_names = _names_from(item, "fortniteDance", "fortniteEmotes", "fortnite_dance", "dances")
-        glider_names = _names_from(item, "fortniteGliders", "fortnite_gliders", "gliders")
+        # Cosmetics can be surfaced under several names across Lolz API
+        # versions. Fall back to any key containing the relevant substring.
+        skin_names = _names_from(item, "fortniteSkins", "fortnite_skins", "skins") \
+            or _names_contains(item, "skin")
+        pickaxe_names = _names_from(item, "fortnitePickaxes", "fortnite_pickaxes", "pickaxes") \
+            or _names_contains(item, "pickaxe")
+        emote_names = _names_from(item, "fortniteDance", "fortniteEmotes", "fortnite_dance", "dances") \
+            or _names_contains(item, "dance") or _names_contains(item, "emote")
+        glider_names = _names_from(item, "fortniteGliders", "fortnite_gliders", "gliders") \
+            or _names_contains(item, "glider")
 
         email_change = _coerce_bool(
             item.get("emailChange")
@@ -296,6 +309,7 @@ class LolzClient:
                 item.get("fortniteSkinCount"),
                 item.get("fortnite_skin_count"),
                 item.get("skin_count"),
+                _count_by_substring(item, "skin"),
                 len(skin_names),
             ),
             pickaxes=_coerce_int(
@@ -414,6 +428,41 @@ def _safe_body(response: Any) -> str:
         return str(getattr(response, "text", response))[:500]
     except Exception:  # noqa: BLE001
         return "<unreadable>"
+
+
+def _names_contains(item: dict[str, Any], needle: str) -> list[str]:
+    """Fallback: pick any list-like field whose key contains ``needle``."""
+    if not isinstance(item, dict):
+        return []
+    needle = needle.lower()
+    # Prefer longer keys so "skinCount" loses to "skins" / "skinsInfo".
+    candidates = [
+        k for k in item
+        if needle in k.lower() and not k.lower().endswith("count")
+        and not k.lower().endswith("_count")
+    ]
+    for key in candidates:
+        out = _names_from(item, key)
+        if out:
+            return out
+    return []
+
+
+def _count_by_substring(item: dict[str, Any], needle: str) -> int:
+    """Fallback count: any numeric field whose key matches ``<needle>*count``."""
+    if not isinstance(item, dict):
+        return 0
+    needle = needle.lower()
+    for key, value in item.items():
+        if needle not in key.lower():
+            continue
+        if "count" not in key.lower():
+            continue
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return 0
 
 
 def _names_from(item: dict[str, Any], *keys: str) -> list[str]:
