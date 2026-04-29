@@ -164,8 +164,9 @@ class SalesService:
                     .where(ProcessedOrder.chat_id == chat_id)
                     .where(ProcessedOrder.state == "awaiting_confirmation")
                     .order_by(ProcessedOrder.id.desc())
+                    .limit(1)
                 )
-            ).scalar_one_or_none()
+            ).scalars().first()
             if order is None:
                 logger.warning(
                     "Got confirmation phrase from chat=%s but no awaiting "
