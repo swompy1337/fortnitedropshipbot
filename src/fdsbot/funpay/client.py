@@ -382,24 +382,15 @@ class FunPayClient:
     # -- chat --
 
     async def send_message(self, chat_id: int | str, text: str) -> None:
-        """Send a chat message, tolerating FunPayAPI's response-parse bug.
+        """Send a chat message.
 
-        FunPayAPI's ``Account.send_message`` parses the returned HTML to
-        build a ``Message`` object. On some responses the parser can't find
-        ``div.message-text`` and raises ``AttributeError`` *after the
-        message was already delivered*. Swallow that specific failure so
-        the sales flow continues; re-raise everything else.
+        FunPayAPI's ``Account.send_message`` is monkey-patched in
+        :mod:`fdsbot.funpay._patches` to tolerate response HTML that
+        doesn't match the library's expectations, so we no longer
+        need a wrapper-level fallback.
         """
         await self.init()
-        try:
-            await asyncio.to_thread(self._account.send_message, chat_id, text)
-        except AttributeError as exc:
-            # Delivery succeeded; library just choked on the response HTML.
-            logger.warning(
-                "FunPay send_message returned a response the library couldn't "
-                "parse (chat=%s): %s. Message was most likely delivered.",
-                chat_id, exc,
-            )
+        await asyncio.to_thread(self._account.send_message, chat_id, text)
 
     async def get_order(self, order_id: str) -> Any:
         await self.init()
