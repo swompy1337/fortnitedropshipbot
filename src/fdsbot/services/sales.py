@@ -136,14 +136,25 @@ class SalesService:
             )
             return
 
-        text = raw_text.strip().lower()
-        confirm = self.config.settings.confirm_phrase.strip().lower()
-        cancel = self.config.settings.cancel_phrase.strip().lower()
+        text = " ".join(raw_text.lower().split())
+        confirm = " ".join(self.config.settings.confirm_phrase.lower().split())
+        cancel = " ".join(self.config.settings.cancel_phrase.lower().split())
         logger.info(
             "Buyer message in chat=%s author=%s text=%r (looking for confirm=%r / cancel=%r)",
             chat_id, author_id, raw_text, confirm, cancel,
         )
-        if text not in {confirm, cancel}:
+
+        # FunPay's chat HTML often inlines the speaker's nickname and a
+        # timestamp before the actual message body, so a strict equality
+        # check fails on text like "Viper0ll 15:55:12 ошибок нет". Match
+        # by substring — but check ``cancel`` first so a message that
+        # somehow contains both still cancels (safer for the buyer).
+        matched: str | None = None
+        if cancel and cancel in text:
+            matched = cancel
+        elif confirm and confirm in text:
+            matched = confirm
+        if matched is None:
             return
 
         async with self.db.session() as session:
@@ -162,7 +173,7 @@ class SalesService:
                 )
                 return
 
-            if text == cancel:
+            if matched == cancel:
                 order.state = "cancelled"
                 order.updated_at = datetime.utcnow()
                 await session.commit()
