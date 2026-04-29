@@ -56,9 +56,11 @@ class SalesService:
 
         async for event in self.funpay.listen_events():
             try:
-                if event.type is enums.EventTypes.NEW_ORDER:
+                event_type = getattr(event, "type", None)
+                logger.debug("FunPay event received: %s", event_type)
+                if event_type is enums.EventTypes.NEW_ORDER:
                     await self._on_new_order(event)
-                elif event.type is enums.EventTypes.NEW_MESSAGE:
+                elif event_type is enums.EventTypes.NEW_MESSAGE:
                     await self._on_new_message(event)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("Sales handler failed for event %r: %s", event, exc)
@@ -121,12 +123,26 @@ class SalesService:
 
     async def _on_new_message(self, event) -> None:
         msg = event.message
-        if msg.author_id == self.funpay.account.id:
+        own_id = self.funpay.account.id
+        author_id = getattr(msg, "author_id", None)
+        chat_id = getattr(msg, "chat_id", None)
+        raw_text = getattr(msg, "text", "") or ""
+        by_bot = getattr(msg, "by_bot", False)
+
+        if author_id == own_id or by_bot:
+            logger.debug(
+                "Ignoring own/by-bot message in chat=%s author=%s",
+                chat_id, author_id,
+            )
             return
 
-        text = (msg.text or "").strip().lower()
-        confirm = self.config.settings.confirm_phrase.lower()
-        cancel = self.config.settings.cancel_phrase.lower()
+        text = raw_text.strip().lower()
+        confirm = self.config.settings.confirm_phrase.strip().lower()
+        cancel = self.config.settings.cancel_phrase.strip().lower()
+        logger.info(
+            "Buyer message in chat=%s author=%s text=%r (looking for confirm=%r / cancel=%r)",
+            chat_id, author_id, raw_text, confirm, cancel,
+        )
         if text not in {confirm, cancel}:
             return
 
@@ -134,12 +150,16 @@ class SalesService:
             order = (
                 await session.execute(
                     select(ProcessedOrder)
-                    .where(ProcessedOrder.chat_id == msg.chat_id)
+                    .where(ProcessedOrder.chat_id == chat_id)
                     .where(ProcessedOrder.state == "awaiting_confirmation")
                     .order_by(ProcessedOrder.id.desc())
                 )
             ).scalar_one_or_none()
             if order is None:
+                logger.warning(
+                    "Got confirmation phrase from chat=%s but no awaiting "
+                    "ProcessedOrder for that chat; ignoring.", chat_id,
+                )
                 return
 
             if text == cancel:
