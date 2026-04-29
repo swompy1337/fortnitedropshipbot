@@ -66,7 +66,16 @@ class SalesService:
     # -- handlers --
 
     async def _on_new_order(self, event) -> None:
-        order = event.order
+        await self.process_order(event.order)
+
+    async def process_order(self, order) -> bool:
+        """Run the new-order flow for ``order`` (OrderShortcut or Order).
+
+        Returns ``True`` if the order was newly tracked, ``False`` if it
+        was already known or could not be matched. Used both by the live
+        event listener and by the manual ``/deliver`` admin command for
+        recovering missed events.
+        """
         order_id = str(order.id)
 
         async with self.db.session() as session:
@@ -76,12 +85,12 @@ class SalesService:
                 )
             ).scalar_one_or_none()
             if existing:
-                return  # already processed (e.g. after restart)
+                return False  # already processed (e.g. after restart)
 
             lot = await self._lot_for_order(session, order)
             if lot is None:
                 logger.info("Order %s does not match any tracked lot, ignoring.", order_id)
-                return
+                return False
 
             chat = await asyncio.to_thread(
                 self.funpay.account.get_chat_by_name, order.buyer_username, True
@@ -108,6 +117,7 @@ class SalesService:
                     f"если всё верно — «{self.config.settings.confirm_phrase}» (точно как в кавычках)."
                 ),
             )
+        return True
 
     async def _on_new_message(self, event) -> None:
         msg = event.message

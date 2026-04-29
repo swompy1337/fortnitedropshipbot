@@ -46,7 +46,7 @@ async def run() -> None:
     refresher = RefreshService(config, funpay)
     sales = SalesService(config, db, lolz, funpay)
 
-    bot, dp = build_dispatcher(config, db, creator)
+    bot, dp = build_dispatcher(config, db, creator, sales)
 
     logger.info("Starting fdsbot…")
     await asyncio.gather(

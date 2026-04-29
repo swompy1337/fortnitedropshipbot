@@ -14,6 +14,7 @@ from ..config import Config
 from ..db import Database, Lot
 from ..lolz.client import parse_item_id
 from ..services.lot_creator import LotAlreadyExistsError, LotCreator
+from ..services.sales import SalesService
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,7 @@ def build_dispatcher(
     config: Config,
     db: Database,
     creator: LotCreator,
+    sales: SalesService,
 ) -> tuple[Bot, Dispatcher]:
     bot = Bot(token=config.telegram.token)
     dp = Dispatcher()
@@ -42,6 +44,7 @@ def build_dispatcher(
             "  /add &lt;ссылка-на-Lolz&gt; — выставить лот на FunPay\n"
             "  /list — активные лоты\n"
             "  /remove &lt;id&gt; — снять лот\n"
+            "  /deliver &lt;funpay_order_id&gt; — заново обработать пропущенный заказ\n"
             "  /stats — сводка\n",
             parse_mode="HTML",
         )
@@ -122,6 +125,49 @@ def build_dispatcher(
                 await message.answer(f"Снял из БД, но FunPay вернул ошибку: <code>{escape(str(exc))}</code>", parse_mode="HTML")
                 return
         await message.answer(f"Лот #{target} снят.")
+
+    @dp.message(Command("deliver"))
+    async def cmd_deliver(message: Message) -> None:
+        """Manually trigger the buy-then-deliver flow for a FunPay order.
+
+        Used to recover orders that the live event listener missed
+        (bot was offline, matcher failed, etc).
+        """
+        if not is_admin(message):
+            return
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2:
+            await message.answer("Использование: /deliver <funpay_order_id>")
+            return
+        order_id = parts[1].strip().lstrip("#")
+        await message.answer(f"Беру заказ {order_id} в обработку…")
+        try:
+            order = await sales.funpay.get_order(order_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("get_order(%s) failed", order_id)
+            await message.answer(
+                f"Не удалось получить заказ: <code>{escape(str(exc))}</code>",
+                parse_mode="HTML",
+            )
+            return
+        try:
+            ok = await sales.process_order(order)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("process_order(%s) failed", order_id)
+            await message.answer(
+                f"Ошибка обработки: <code>{escape(str(exc))}</code>",
+                parse_mode="HTML",
+            )
+            return
+        if ok:
+            await message.answer(
+                f"Заказ {order_id} обработан — покупателю отправлен запрос подтверждения."
+            )
+        else:
+            await message.answer(
+                f"Заказ {order_id} уже обрабатывался ранее, либо не нашёл связанный лот в БД. "
+                f"Проверьте логи (`Could not match order`)."
+            )
 
     @dp.message(Command("stats"))
     async def cmd_stats(message: Message) -> None:
