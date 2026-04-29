@@ -27,6 +27,13 @@ from ..lolz.client import LolzClient, LolzPurchaseError
 logger = logging.getLogger(__name__)
 
 
+def _normalize(text: str | None) -> str:
+    """Casefold + collapse whitespace for fuzzy title/description compare."""
+    if not text:
+        return ""
+    return " ".join(text.casefold().split())
+
+
 class SalesService:
     def __init__(
         self,
@@ -196,22 +203,90 @@ class SalesService:
     # -- helpers --
 
     async def _lot_for_order(self, session, order) -> Lot | None:
-        # Match by FunPay lot id when available.
-        lot_id = getattr(order, "lot_id", None) or getattr(order, "subcategory_id", None)
-        if lot_id:
+        """Match a FunPay order back to a tracked Lot.
+
+        ``OrderShortcut`` does not expose the lot id, only ``description``
+        (the lot summary the buyer saw) and ``subcategory_name``. Try
+        several strategies in order of strictness:
+
+        1. Exact title match.
+        2. Prefix / containment match (FunPay sometimes truncates the
+           summary in the orders feed).
+        3. Token-overlap ranking on ``status='active'`` lots.
+        4. If a single active lot remains, use it (typical case — each
+           Fortnite account is a one-off, and ``deactivate_after_sale=on``
+           means the just-sold lot is the only one that recently moved).
+        """
+        desc_raw = (getattr(order, "description", "") or "").strip()
+
+        if desc_raw:
             row = (
-                await session.execute(select(Lot).where(Lot.funpay_lot_id == int(lot_id)))
+                await session.execute(select(Lot).where(Lot.title == desc_raw))
             ).scalar_one_or_none()
             if row:
                 return row
-        # Fallback: title match.
-        desc = (order.description or "").strip()
-        if desc:
-            row = (
-                await session.execute(select(Lot).where(Lot.title == desc))
-            ).scalar_one_or_none()
-            if row:
-                return row
+
+        # Try the full Order object — it has cleaner short_description.
+        try:
+            full_order = await self.funpay.get_order(str(order.id))
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("get_order(%s) failed: %s", order.id, exc)
+            full_order = None
+        candidates: list[str] = []
+        for source in (desc_raw, getattr(full_order, "short_description", None),
+                       getattr(full_order, "title", None),
+                       getattr(full_order, "full_description", None)):
+            if source:
+                candidates.append(source.strip())
+
+        active_lots = (
+            await session.execute(select(Lot).where(Lot.status == "active"))
+        ).scalars().all()
+
+        # Prefix/containment.
+        for cand in candidates:
+            cand_norm = _normalize(cand)
+            for lot in active_lots:
+                title_norm = _normalize(lot.title)
+                if cand_norm == title_norm:
+                    return lot
+                if cand_norm and title_norm and (
+                    cand_norm.startswith(title_norm)
+                    or title_norm.startswith(cand_norm)
+                    or cand_norm in title_norm
+                    or title_norm in cand_norm
+                ):
+                    return lot
+
+        # Token-overlap ranking.
+        if candidates:
+            best: tuple[int, Lot] | None = None
+            cand_tokens = set()
+            for cand in candidates:
+                cand_tokens.update(_normalize(cand).split())
+            for lot in active_lots:
+                shared = len(set(_normalize(lot.title).split()) & cand_tokens)
+                if shared and (best is None or shared > best[0]):
+                    best = (shared, lot)
+            if best:
+                logger.info(
+                    "Matched order %s to lot %s by token overlap (%d shared).",
+                    getattr(order, "id", "?"), best[1].funpay_lot_id, best[0],
+                )
+                return best[1]
+
+        # Last resort: single active lot.
+        if len(active_lots) == 1:
+            logger.info(
+                "Matched order %s to the only active lot %s by elimination.",
+                getattr(order, "id", "?"), active_lots[0].funpay_lot_id,
+            )
+            return active_lots[0]
+
+        logger.warning(
+            "Could not match order %s (description=%r, candidates=%r) against %d active lots.",
+            getattr(order, "id", "?"), desc_raw, candidates, len(active_lots),
+        )
         return None
 
     async def _update_state(self, funpay_order_id: str, state: str) -> None:
