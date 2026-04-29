@@ -14,6 +14,12 @@ def test_rounds_to_int_for_small_amounts():
     assert apply_markup(50, 1.5) == 75
 
 
+def test_keeps_decimals_for_tiny_amounts():
+    # 1 * 1.45 must stay 1.45 (not flatten to 1).
+    assert apply_markup(1, 1.45) == 1.45
+    assert apply_markup(2, 1.45) == 2.9
+
+
 def test_invalid_markup():
     import pytest
     with pytest.raises(ValueError):
