@@ -36,6 +36,10 @@ class FunPayClient:
     ) -> None:
         from FunPayAPI import Account
 
+        from ._patches import apply_patches
+
+        apply_patches()
+
         self._account = Account(golden_key=golden_key, user_agent=user_agent, proxy=proxy)
         self.fortnite_subcategory_id = fortnite_subcategory_id
         self.fortnite_category_id = fortnite_category_id
@@ -344,12 +348,17 @@ class FunPayClient:
         await asyncio.to_thread(self._account.save_lot, fields)
 
     async def delete_lot(self, lot_id: int) -> None:
-        """Deactivate + delete an offer."""
+        """Delete an offer.
+
+        We previously tried to deactivate the lot first via
+        ``update_lot_fields(active="")`` but that would fail with
+        ``Expecting value: line 1 column 1 (char 0)`` whenever FunPay
+        had already auto-deactivated the lot (e.g. ``deactivate_after_sale``
+        was set and the lot got sold). The ``offerDelete`` endpoint
+        works regardless of whether the lot is active or not, so call
+        it directly.
+        """
         await self.init()
-        try:
-            await self.update_lot_fields(lot_id, {"active": ""})
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("Could not deactivate lot %s: %s", lot_id, exc)
         headers = {
             "accept": "*/*",
             "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
